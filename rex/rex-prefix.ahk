@@ -7,6 +7,7 @@
 ;     in init.lua it runs `rex.exe do <action>` in the background.
 ;
 ;   Ctrl+Space, <key>    run the prefix action for <key> (Ctrl may stay held)
+;   Ctrl+Space, m, <1-9|n|p>  move the focused pane to that tab (new tab past the end)
 ;   Ctrl+Space, Space    send a literal Ctrl+Space to the terminal
 ;   Ctrl+Space, Esc      cancel
 ;   Ctrl+Shift+Space     toggle tmux passthrough (Ctrl+Space goes to tmux)
@@ -34,8 +35,14 @@ if (A_ScriptFullPath != INSTALLED) {
   ExitApp
 }
 
+; Globals first: hotkeys are live as soon as the script loads, so anything
+; they touch must exist before the rest of this file runs.
 REX := EnvGet("LOCALAPPDATA") "\Programs\Rex\rex.exe"
+RUN_LUA := EnvGet("APPDATA") "\rex\rex-run.lua"
+WORKER_LUA := EnvGet("APPDATA") "\rex\rex-worker.lua"
+LOG_FILE := EnvGet("TEMP") "\rex-prefix.log"
 global Passthrough := false
+global Workers := Map()   ; host -> long-running rex-worker.lua (see Worker())
 
 ; Second key -> ["send", keys] (an app shortcut from config.ini, "^" = Ctrl,
 ; "+" = Shift, "!" = Alt) or ["do", "action args"] (an init.lua action).
@@ -49,7 +56,7 @@ PREFIX := Map(
   "p", ["send", "^q"],                 ; tab_prev
   "v", ["send", "^d"],                 ; pane_split:right
   "%", ["send", "^d"],
-  "s", ["send", "!k"],                 ; session_picker (config.ini: alt+k)
+  "s", ["send", "^+d"],               ; pane_split:down
   '"', ["send", "^+d"],
   "z", ["send", "^+{Enter}"],          ; pane_maximize_toggle
   "X", ["send", "^+w"],                ; pane_close
@@ -57,7 +64,7 @@ PREFIX := Map(
   "&", ["do", "srv_close_tab"],
   "r", ["send", "{F2}"],               ; tab_rename_prompt
   "R", ["send", "+{F2}"],              ; session_rename_prompt (config.ini: shift+f2)
-  "S", ["send", "!k"],                 ; session_picker (config.ini: alt+k)
+  "S", ["do", "fzf_session_picker"],  ; floating fzf session picker
   "T", ["send", "^+s"],                ; tab_style_toggle
   "<", ["send", "^+{PgUp}"],           ; tab_move_backward
   ">", ["send", "^+{PgDn}"],           ; tab_move_forward
@@ -65,6 +72,7 @@ PREFIX := Map(
   "j", ["do", "swap_pane_down"],
   "k", ["do", "swap_pane_up"],
   "l", ["do", "swap_pane_right"],
+  "m", ["move"],                       ; then 1-9 / n / p: move pane to tab
   "x", ["do_last", "srv_scrollback_nvim"],  ; opens a new tab, then show it
   "3", ["do", "three_columns"],
   "f", ["do", "floating_tab_shell"],
@@ -73,13 +81,10 @@ PREFIX := Map(
   "Y", ["do", "apply_usgc_polyminimal_theme"],
 )
 
-LOG_FILE := EnvGet("TEMP") "\rex-prefix.log"
 WriteLog(msg) {
   FileAppend(FormatTime(, "HH:mm:ss") " " msg "`n", LOG_FILE)
 }
 
-RUN_LUA := EnvGet("APPDATA") "\rex\rex-run.lua"
-WORKER_LUA := EnvGet("APPDATA") "\rex\rex-worker.lua"
 
 ; The window title is "<pane title> - Rex" locally and
 ; "<pane title> - Rex (<host url>)" when the app is on a remote host.
@@ -99,24 +104,47 @@ RexExe(host) => '"' REX '"' (host != "" ? ' -S "' host '"' : "")
 ; ~5ms (local) or ~20ms (remote) instead of starting rex.exe each time.
 ; Workers share a hidden console so no window flashes; a dead worker
 ; (server restart, lost connection) is replaced on the next key press.
-global Workers := Map()
-Worker(host) {
-  static consoleReady := false
-  if Workers.Has(host) && Workers[host].Status = 0
-    return Workers[host]
-  if !consoleReady {
+EnsureConsole() {
+  static ready := false
+  if !ready {
     DllCall("AllocConsole")
     DllCall("ShowWindow", "ptr", DllCall("GetConsoleWindow", "ptr"), "int", 0)
-    consoleReady := true
+    ready := true
   }
+}
+
+Worker(host) {
+  if Workers.Has(host) && Workers[host].Status = 0
+    return Workers[host]
+  EnsureConsole()
   WriteLog("starting worker for " (host != "" ? host : "local"))
   w := ComObject("WScript.Shell").Exec(RexExe(host) ' do "' WORKER_LUA '"')
   Workers[host] := w
   return w
 }
 
-RexDo(action) {
+; The pane the app is showing, via its own Copy Pane ID (pane_copy_id, bound
+; to Ctrl+Alt+Shift+F12 in config.ini). The window title only gives the
+; pane's title, which panes in several sessions can share. The clipboard is
+; restored afterwards. Returns "" if the app doesn't answer in time.
+FocusedBlock() {
+  saved := ClipboardAll()
+  A_Clipboard := ""
+  Send("^!+{F12}")
+  id := ClipWait(0.5) ? A_Clipboard : ""
+  A_Clipboard := saved
+  return (id ~= "^block:") ? id : ""
+}
+
+; exact: identify the pane by its ID rather than its title (slower; used for
+; actions that open something in the current tab).
+RexDo(action, exact := false) {
   RexTarget(&pane, &host)
+  if exact {
+    block := FocusedBlock()
+    if (block != "")
+      pane := block
+  }
   RexSend(host, action "`t" pane)
 }
 
@@ -142,6 +170,43 @@ RexDoWait(action) {
   RunWait(cmd, , "Hide")
 }
 
+; Like RexDoWait, but returns what rex.exe printed (the action's result).
+RexDoOutput(action) {
+  RexTarget(&pane, &host)
+  cmd := RexExe(host) ' do "' RUN_LUA '" "title=' StrReplace(pane, '"', '\"') '" action=' action
+  EnsureConsole()
+  out := ComObject("WScript.Shell").Exec(cmd).StdOut.ReadAll()
+  WriteLog("do (output) " action " -> " out)
+  return out
+}
+
+; Ctrl+Space m <1-9 | n | p>: move the focused pane to that tab (a number past
+; the last tab, or n from the last tab, makes a new tab), then show the tab -
+; the server can't switch the app's tab, so press tab_select (Ctrl+<n>).
+RexMovePane() {
+  ToolTip("Rex ▸ move pane to tab: 1-9 / n / p", 10, 10)
+  KeyWait("Ctrl")   ; Ctrl+digit types nothing, so let go of Ctrl first
+  ih := InputHook("L1 T3", "{Escape}")
+  ih.Start()
+  ih.Wait()
+  ToolTip()
+  key := ih.Input
+  if (key ~= "^[1-9]$")
+    to := key
+  else if (key = "n")
+    to := "next"
+  else if (key = "p")
+    to := "prev"
+  else
+    return
+  out := RexDoOutput("srv_move_pane to=" to)
+  if RegExMatch(out, '"index":(\d+)', &m) {
+    idx := Integer(m[1])
+    KeyWait("Shift")
+    Send(idx <= 9 ? "^" idx : "^+9")   ; tab_select:N / tab_select_last
+  }
+}
+
 IsRex() => WinActive("ahk_exe rex.exe")
 
 #HotIf IsRex()
@@ -151,7 +216,7 @@ IsRex() => WinActive("ahk_exe rex.exe")
   SetTimer(() => ToolTip(), -1500)
 }
 
-^f:: RexDo("floating_session_shell")
+^f:: RexDo("floating_session_shell", true)
 
 ; Pane focus with init.lua's "return to the pane you came from" logic.
 ; config.ini binds the same keys to the app's geometric focus as a fallback
@@ -188,6 +253,10 @@ IsRex() => WinActive("ahk_exe rex.exe")
   ; Let go of Ctrl/Shift the user may still be holding, so the app sees
   ; exactly the shortcut we send.
   KeyWait("Ctrl"), KeyWait("Shift")
+  if (entry[1] = "move") {
+    RexMovePane()
+    return
+  }
   if (entry[1] = "do_last") {
     RexDoWait(entry[2])
     Send("^+9")
@@ -198,6 +267,6 @@ IsRex() => WinActive("ahk_exe rex.exe")
     Send(entry[2])
   }
   else
-    RexDo(entry[2])
+    RexDo(entry[2], true)
 }
 #HotIf

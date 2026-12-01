@@ -14,12 +14,9 @@ local TAB_NAV_ACROSS_SESSIONS = true
 -- Rex's prefix, as a key sequence.
 local p = "ctrl+space>"
 
--- The Windows app (rex-native 0.1.1) fetches this keymap but never runs it,
--- and keys bound here can hide the app's own Ctrl shortcuts. On Windows the
--- keys live in config.ini (native) and rex/rex-prefix.ahk (the prefix), so
--- bind nothing here. Actions are still defined, for `rex do`.
+-- Rex now loads init.lua on Windows too, so keep the complete keymap here
+-- rather than delegating Windows bindings and prefix sequences to AutoHotkey.
 local IS_WINDOWS = package.config:sub(1, 1) == "\\"
-if IS_WINDOWS then rex.bind = function() end end
 
 -- == tmux passthrough ========================================================
 -- Rex and tmux want the same keys (Ctrl+Space above all, plus C-hjkl,
@@ -40,8 +37,62 @@ if IS_WINDOWS then rex.bind = function() end end
 --
 --   Ctrl+Shift+Space   toggle tmux passthrough
 -- tmux-mode: off
-local CONFIG_PATH  = (os.getenv("HOME") or ".") .. "/.config/rex/init.lua"
-local REX_BIN      = [[/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex]]
+local CONFIG_DIR = IS_WINDOWS
+  and ((os.getenv("APPDATA") or ".") .. "\\rex")
+  or ((os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or ".") .. "/.config")) .. "/rex")
+local CONFIG_PATH = CONFIG_DIR .. (IS_WINDOWS and "\\" or "/") .. "init.lua"
+-- Resolve rex from the server's PATH. The previous macOS app-bundle path made
+-- the fzf picker fail on the WSL server that owns these terminal blocks.
+local REX_BIN = os.getenv("REX_BIN") or "rex"
+
+-- NixOS systemd services run rex with a minimal PATH that omits system and
+-- user profiles. Prepend standard + Nix + macOS Rex locations for Unix helpers,
+-- and point rex at /run/rex when the NixOS system daemon socket is present.
+local UNIX_PATH_PREFIX = table.concat({
+  'export PATH="/run/current-system/sw/bin:/etc/profiles/per-user/${USER:-$(id -un)}/bin:${HOME:-}/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS:$PATH"',
+  '[ -z "${REX_RUNTIME_DIR:-}" ] && [ -S /run/rex/server.sock ] && export REX_RUNTIME_DIR=/run/rex',
+  '',
+}, "\n")
+
+local function shell_command(script, ...)
+  local command = { "/bin/sh", "-c", UNIX_PATH_PREFIX .. script }
+  for i = 1, select("#", ...) do command[#command + 1] = select(i, ...) end
+  return command
+end
+
+-- Actions can run on one machine (e.g. the Windows client's local server)
+-- while spawning terminal blocks on a remote Unix server (macOS / NixOS).
+-- Only a Windows server has a local windows_peer / named_pipe client.
+local function target_is_windows()
+  local clients = (rex.call("client.list") or {}).clients or {}
+  for _, c in ipairs(clients) do
+    if c.principal and (c.principal.kind == "windows_peer" or c.principal.transport == "named_pipe") then
+      return true
+    end
+  end
+  return false
+end
+
+local function temp_path(name)
+  if IS_WINDOWS then
+    local dir = (os.getenv("TEMP") or os.getenv("TMP") or "."):gsub("\\$", "")
+    return dir .. "\\" .. name
+  end
+  local dir = (os.getenv("TMPDIR") or "/tmp"):gsub("/$", "")
+  return dir .. "/" .. name
+end
+
+-- Reload after the action returns: reloading while an action runs cancels it.
+local function reload_config_async()
+  if IS_WINDOWS then
+    rex.exec{
+      "powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+      'Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList @("-NoProfile","-Command","Start-Sleep -Milliseconds 500; rex config reload")',
+    }
+  else
+    rex.exec(shell_command('(sleep 0.5; "$0" config reload) >/dev/null 2>&1 &', REX_BIN))
+  end
+end
 
 local function config_source()
   local f = io.open(CONFIG_PATH)
@@ -99,7 +150,7 @@ rex.action{
     -- Show the popup for the state we just switched to, then dismiss it.
     show_status(ctx, not tmux_mode)
     -- Reload after the action returns: reloading while it runs cancels it.
-    rex.exec{ "sh", "-c", '(sleep 0.5; "$0" config reload) >/dev/null 2>&1 &', REX_BIN }
+    reload_config_async()
   end,
 }
 
@@ -110,10 +161,12 @@ rex.bind("ctrl+shift+space", "tmux_passthrough_toggle")
 -- The config can't hear rename events, so a long-lived `rex do` script
 -- (upper-labels.lua) re-labels renamed sessions/tabs in upper case. Start it
 -- once in the background; the pgrep guard keeps reloads from stacking copies.
-local UPPER_SCRIPT = (os.getenv("HOME") or ".") .. "/.config/rex/upper-labels.lua"
-rex.exec{ "sh", "-c",
-  'pgrep -f "upper-labels.lua" >/dev/null || (nohup "$0" do "$1" --all >/tmp/rex-upper-labels.log 2>&1 &)',
-  REX_BIN, UPPER_SCRIPT }
+local UPPER_SCRIPT = CONFIG_DIR .. (IS_WINDOWS and "\\" or "/") .. "upper-labels.lua"
+if not IS_WINDOWS then
+  rex.exec(shell_command(
+    'pgrep -f "upper-labels.lua" >/dev/null || (nohup "$0" do "$1" --all >/tmp/rex-upper-labels.log 2>&1 &)',
+    REX_BIN, UPPER_SCRIPT))
+end
 
 -- == Helpers =================================================================
 
@@ -121,6 +174,21 @@ local function active_window(view)
   for _, w in ipairs(view.windows or {}) do
     if w.window_id == view.active_window_id then return w end
   end
+end
+
+-- The tab holding the action's pane. The Windows app switches tabs locally,
+-- so the server's active window can be a different tab from the one shown.
+local function ctx_window(ctx, view)
+  if ctx.block_id then
+    for _, w in ipairs(view.windows or {}) do
+      for _, layer in ipairs(w.layers or {}) do
+        for _, b in ipairs(layer.blocks or {}) do
+          if b.block_id == ctx.block_id then return w end
+        end
+      end
+    end
+  end
+  return active_window(view)
 end
 
 -- Apply the local Ghostty-style palette to the focused Rex terminal. The
@@ -276,29 +344,43 @@ local function define_focus(dir, key)
     category = "Panes",
     repeats = true,
     run = function(ctx)
-      local win = active_window(rex.session.view{})
-      if not win or not win.focused_block_id then return end
-      local from = win.focused_block_id
+      local view = rex.session.view{}
+      local win = ctx_window(ctx, view)
+      if not win then return end
+      local from = ctx.block_id or win.focused_block_id
+      if not from then return end
+      local block_list = {}
       local blocks = {}
       for _, layer in ipairs(win.layers or {}) do
-        local leaves = {}
-        layout_blocks(layer.layout, leaves)
-        for _, b in ipairs(leaves) do blocks[b.block_id] = b end
+        layout_blocks(layer.layout, block_list)
       end
+      for _, b in ipairs(block_list) do blocks[b.block_id] = b end
       local state = load_focus_state()
       local panes = state[win.window_id] or {}
       local preferred = panes[from] and blocks[panes[from][dir]]
-      local result, err
+      local target
       if blocks[from] and preferred and in_direction(blocks[from], preferred, dir) then
-        result, err = rex.session.focus_block{ block_id = preferred.block_id }
+        target = preferred
+      elseif blocks[from] then
+        target = neighbor_in(block_list, blocks[from], dir)
+      end
+      local result, err
+      if target then
+        result, err = rex.session.focus_block{ block_id = target.block_id }
       else
         result, err = rex.session.focus_direction{ direction = dir, wrap = false }
       end
       if err then error(err, 0) end
-      local dest = active_window(rex.session.view{})
-      if dest and dest.focused_block_id and dest.focused_block_id ~= from then
-        panes[dest.focused_block_id] = panes[dest.focused_block_id] or {}
-        panes[dest.focused_block_id][opposite[dir]] = from
+      local focused = target and target.block_id
+      if not focused then
+        local after = rex.session.view{}
+        for _, w in ipairs(after.windows or {}) do
+          if w.window_id == win.window_id then focused = w.focused_block_id; break end
+        end
+      end
+      if focused and focused ~= from then
+        panes[focused] = panes[focused] or {}
+        panes[focused][opposite[dir]] = from
         state[win.window_id] = panes
         save_focus_state(state)
       end
@@ -340,15 +422,16 @@ local function define_swap(name, dir)
     category = "Panes",
     run = function(ctx)
       local view = rex.session.view{}
-      local win = active_window(view)
+      local win = ctx_window(ctx, view)
       if not win then return end
+      local from = ctx.block_id or win.focused_block_id
       local blocks = {}
       for _, layer in ipairs(win.layers or {}) do
         layout_blocks(layer.layout, blocks)
       end
       local me
       for _, b in ipairs(blocks) do
-        if b.block_id == win.focused_block_id then me = b; break end
+        if b.block_id == from then me = b; break end
       end
       if not me then return end
       local other = neighbor_in(blocks, me, dir)
@@ -422,7 +505,7 @@ rex.action{
     rex.client.queue("client.mode.enter", {
       name = TAB_NAV_ACROSS_SESSIONS and TAB_SCOPE_SESSION or TAB_SCOPE_ALL,
     })
-    rex.exec{ "sh", "-c", '(sleep 0.5; "$0" config reload) >/dev/null 2>&1 &', REX_BIN }
+    reload_config_async()
   end,
 }
 rb(p .. "shift+n", "toggle_tab_navigation_scope")
@@ -475,16 +558,53 @@ rb(p .. "r",       "client.tab.rename")
 rb(p .. "shift+r", "session.rename")
 
 -- Fuzzy session picker in a floating terminal. fzf runs in the terminal so
--- it gets a real TTY. The switch itself must come from an action the app
--- runs (a key press): a switch sent from the picker with `rex -C ... do
--- session.select` goes through Remote Control, and the app then shows a
--- "rex: Go to Session" label. So while the picker is open, the "picker" key
--- mode routes Enter (and Escape / Ctrl-C) through actions: Enter types the
--- key into fzf, waits for the picker to write the chosen session ID to a
--- file, then queues session.select as the app. Every other key falls
--- through to fzf as usual (the mode isn't exclusive).
+-- it gets a real TTY. On Windows the AutoHotkey prefix invokes this action
+-- through the server, not the Rex app, so key modes cannot intercept fzf's
+-- Enter. The picker therefore selects the app client directly after fzf exits.
 local PICKER_BLOCK  = "/tmp/rex-picker.block"
 local PICKER_RESULT = "/tmp/rex-picker.result"
+
+-- Pick the app that initiated the action, as something `rex -C` accepts on
+-- ANY server. Actions for a remote session run on the app's local server, so
+-- ctx.client_id is meaningless on the remote host; the app's label (e.g.
+-- "MAXSDESKTOP") is the same everywhere, so prefer it over the ID.
+local function picker_client(ctx, owner)
+  local clients = (rex.call("client.list") or {}).clients or {}
+  local function live_app(c)
+    return c.connection_state ~= "lost" and c.info and c.info.kind == "app"
+  end
+  local function ref(c) return (c.info and c.info.label) or c.client_id end
+  local source
+  for _, c in ipairs(clients) do
+    if c.client_id == ctx.client_id then source = c end
+  end
+  if source and live_app(source) then return ref(source) end
+  -- A CLI caller: the app on the same machine.
+  if source and source.principal and source.principal.node then
+    for _, c in ipairs(clients) do
+      if live_app(c) and c.principal and c.principal.node == source.principal.node then
+        return ref(c)
+      end
+    end
+  end
+  for _, c in ipairs(clients) do
+    if owner and c.client_id == owner and live_app(c) then return ref(c) end
+  end
+  -- This config runs locally on Windows, so the caller is the Windows app.
+  if IS_WINDOWS then
+    for _, c in ipairs(clients) do
+      if live_app(c) and c.info.platform == "windows" then return ref(c) end
+    end
+  end
+  local app
+  for _, c in ipairs(clients) do
+    if live_app(c) then
+      if app then return nil end
+      app = ref(c)
+    end
+  end
+  return app
+end
 
 local function read_file(path)
   local f = io.open(path, "r")
@@ -511,9 +631,9 @@ rex.action{
     if not picker_key(ctx, "\r") then return end
     -- Wait (up to 3s) for the picker to write its result: a session ID, or
     -- "-" when there is nothing to switch to.
-    local r = rex.exec({ "sh", "-c", [=[
+    local r = rex.exec(shell_command([=[
 for i in $(seq 150); do [ -s "$0" ] && { cat "$0"; exit 0; }; sleep 0.02; done; exit 1
-]=], PICKER_RESULT })
+]=], PICKER_RESULT))
     os.remove(PICKER_BLOCK)
     rex.client.queue("client.mode.exit")
     local id = r and r.ok and r.stdout:gsub("%s+$", "") or ""
@@ -546,19 +666,109 @@ rex.action{
   category = "Sessions",
   run = function(ctx)
     local view = rex.session.view{}
-    local win = active_window(view)
+    local win = ctx_window(ctx, view)
     if not win then return end
+    local source_block = ctx.block_id or win.focused_block_id
+    local owner
+    if source_block then
+      for _, layer in ipairs(win.layers or {}) do
+        for _, b in ipairs(layer.blocks or {}) do
+          if b.block_id == source_block then owner = b.owner; break end
+        end
+        if owner then break end
+      end
+    end
+    local source_size = source_block and rex.block.call("com.superlogical.terminal", "size", {
+      block_id = source_block,
+    }) or {}
 
-    local picker = [=[
+    local listed = rex.call("session.list") or {}
+    local rows = {}
+    for _, s in ipairs(listed.sessions or {}) do
+      rows[#rows + 1] = (s.label or s.session_id) .. "\t" .. s.session_id
+    end
+    local list_text = table.concat(rows, "\n") .. (#rows > 0 and "\n" or "")
+
+    local client = picker_client(ctx, owner)
+    local command
+    if target_is_windows() then
+      local stamp = string.format("%d-%d", os.time(), math.random(1e6))
+      local list_path = temp_path("rex-picker-list-" .. stamp .. ".tsv")
+      local lf = assert(io.open(list_path, "wb"))
+      lf:write(list_text)
+      lf:close()
+
+      local ps_path = temp_path("rex-picker-" .. stamp .. ".ps1")
+      local ps_script = [=[
+param([string]$ListPath, [string]$Client)
+$ErrorActionPreference = 'Stop'
+$extra = @("$env:LOCALAPPDATA\Superlogical\Rex", "$env:LOCALAPPDATA\Programs\Rex", 'C:\Program Files\fzf\bin')
+$env:Path = (($extra + $env:Path) -join ';')
+try {
+  if (-not (Get-Command fzf -ErrorAction SilentlyContinue)) {
+    Write-Host 'fzf is required (not found on Windows PATH).'
+    Read-Host | Out-Null
+    exit 1
+  }
+  $items = if (Test-Path -LiteralPath $ListPath) { Get-Content -LiteralPath $ListPath -Encoding UTF8 } else { @() }
+  $fzfArgs = @(
+    '--color=fg:#DDDDDD,hl:#CDC1FF',
+    '--color=fg+:#CDC1FF,hl+:#CDC1FF',
+    '--color=info:#898989,prompt:#CDC1FF,pointer:#CDC1FF',
+    '--color=marker:#CDC1FF,spinner:#66A5AD,header:#EC8FB0',
+    '--color=border:#403833',
+    '--print-query',
+    "--delimiter=`t",
+    '--with-nth=1',
+    '--prompt=Session> ',
+    '--height=100%',
+    '--layout=reverse'
+  )
+  $res = @($items | & fzf @fzfArgs)
+  $code = $LASTEXITCODE
+  if ($code -ne 0 -and $code -ne 1) { exit 0 }
+  $query = if ($res.Count -ge 1) { $res[0] } else { '' }
+  $selected = if ($res.Count -ge 2) { $res[1] } else { '' }
+  if ($selected) {
+    $id = ($selected -split "`t")[-1]
+  } elseif ($query) {
+    $name = $query.ToUpperInvariant()
+    $created = (& rex new $name --json | Out-String | ConvertFrom-Json)
+    $id = $created.session_id
+  } else {
+    exit 0
+  }
+  if ($Client) {
+    & rex -C $Client do session.select "session_id=$id"
+  } else {
+    & rex do session.select "session_id=$id"
+  }
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host 'Rex could not switch sessions. Press Enter to close.'
+    Read-Host | Out-Null
+  }
+} finally {
+  Remove-Item -LiteralPath $ListPath -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue
+}
+]=]
+      local pf = assert(io.open(ps_path, "wb"))
+      pf:write(ps_script)
+      pf:close()
+      command = {
+        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", ps_path, list_path, client or "",
+      }
+    else
+      local picker = [=[
 set -eu
 rex_bin="$0"
-out="$1"
-# Tell the Enter action there's nothing to switch to, unless replaced below.
-trap '[ -s "$out" ] || echo - > "$out"' EXIT
-command -v fzf >/dev/null 2>&1 || { echo "fzf is required (not found on Rex server PATH)."; read -r; exit 1; }
-command -v jq >/dev/null 2>&1 || { echo "jq is required (not found on Rex server PATH)."; read -r; exit 1; }
+list="$1"
+client="$2"
+command -v fzf >/dev/null 2>&1 || { echo "fzf is required (not found on Rex server PATH)."; read -r _; exit 1; }
 set +e
-result=$({ "$rex_bin" ls --json | jq -r '.sessions[] | "\(.label)\t\(.session_id)"'; } | fzf --print-query --delimiter='\t' --with-nth=1 --prompt='Session> ' --height=100% --layout=reverse)
+fzf_colors='--color=fg:#DDDDDD,hl:#CDC1FF --color=fg+:#CDC1FF,hl+:#CDC1FF --color=info:#898989,prompt:#CDC1FF,pointer:#CDC1FF --color=marker:#CDC1FF,spinner:#66A5AD,header:#EC8FB0 --color=border:#403833'
+result=$(printf '%s' "$list" | fzf $fzf_colors --print-query --delimiter='\t' --with-nth=1 --prompt='Session> ' --height=100% --layout=reverse)
 status=$?
 set -e
 # fzf returns 1 when the query has no match; that query becomes a new session.
@@ -573,9 +783,17 @@ else
   created=$("$rex_bin" new "$name" --json)
   id=$(printf '%s' "$created" | jq -er '.session_id')
 fi
-printf '%s\n' "$id" > "$out"
+if [ -z "$client" ]; then
+  echo 'No connected Rex app client found. Press Enter to close.' >&2
+  read -r _
+elif ! "$rex_bin" -C "$client" do session.select session_id="$id"; then
+  echo 'Rex could not switch sessions. Press Enter to close.' >&2
+  read -r _
+fi
 ]=]
-    os.remove(PICKER_RESULT)
+      command = shell_command(picker, REX_BIN, list_text, client or "")
+    end
+
     local result, err = rex.session.new_layer{
       window_id = win.window_id,
       bounds = { 0.15, 0.2, 0.7, 0.6 },
@@ -583,16 +801,22 @@ printf '%s\n' "$id" > "$out"
       layout = rex.layout.block{
         flavor = shell,
         options = {
-          command = { "sh", "-c", picker, REX_BIN, PICKER_RESULT },
+          command = command,
           exit = { on_completion = true },
         },
       },
     }
     if err then error(err, 0) end
-    local f = io.open(PICKER_BLOCK, "w")
-    f:write(result.block_ids[1])
-    f:close()
-    rex.client.queue("client.mode.enter", { name = "picker" })
+    -- The Windows client sometimes does not send the floating layer's first
+    -- resize until a key is pressed. Seed the PTY from the source pane so fzf
+    -- never starts with its fallback 80-column width.
+    local columns = math.floor((source_size.columns or 0) * 0.7)
+    local rows = math.floor((source_size.rows or 0) * 0.6)
+    if columns > 0 and rows > 0 then
+      rex.block.call("com.superlogical.terminal", "resize", {
+        block_id = result.block_ids[1], columns = columns, rows = rows,
+      })
+    end
   end,
 }
 rb(p .. "shift+s", "fzf_session_picker")
@@ -671,68 +895,91 @@ local function app_client(ctx, owner)
   return only or nil
 end
 
--- Capture on the terminal's server and open the result in a new tab there.
--- The action can run on a different machine from the new terminal.
+-- Capture scrollback on the target server (works locally and across Windows ->
+-- macOS/NixOS remote hosts), open it in Neovim in a new tab, and focus that tab.
 rex.action{
   name     = "scrollback_nvim",
   title    = "Open Pane Scrollback in Neovim",
   category = "Panes",
   run = function(ctx)
     local term = "com.superlogical.terminal"
-    if not ctx.block_id then error("No source pane for scrollback", 0) end
-    -- Return to the tab holding the pane the scrollback came from. The
-    -- server's active window can differ from the tab the app is showing.
     local view = rex.session.view{}
-    local previous, owner
-    for _, w in ipairs(view.windows or {}) do
-      for _, layer in ipairs(w.layers or {}) do
+    local previous = ctx_window(ctx, view)
+    local block_id = ctx.block_id or (previous and previous.focused_block_id)
+    if not block_id then error("No source pane for scrollback", 0) end
+    local owner
+    if previous then
+      for _, layer in ipairs(previous.layers or {}) do
         for _, b in ipairs(layer.blocks or {}) do
-          if b.block_id == ctx.block_id then
-            previous, owner = w, b.owner
-          end
+          if b.block_id == block_id then owner = b.owner; break end
         end
+        if owner then break end
       end
     end
-    previous = previous or active_window(view)
-    if not previous then return end
-    -- Run capture and tab selection on the same server as the new terminal.
-    local script = [=[
-client="$1" session="$2" prev="$3" source="$4"
-select_tab() {
-  rex -C "$client" do session.select session_id="$session" window_id="$1" >/dev/null 2>&1
-}
+
+    local client = picker_client(ctx, owner) or app_client(ctx, owner)
+    local target_idx = #(view.windows or {}) + 1
+    local command
+    if target_is_windows() then
+      local out, fmt_err = rex.block.call(term, "format", {
+        block_id = block_id, trim = true, unwrap = true,
+      })
+      if fmt_err then error(fmt_err, 0) end
+      local path = temp_path(string.format("rex-scrollback-%d-%d.txt", os.time(), math.random(1e6)))
+      local f = assert(io.open(path, "wb"))
+      f:write(out and out.content or "")
+      f:close()
+      local wsl_path = path:gsub("^(%a):", function(d) return "/mnt/" .. d:lower() end):gsub("\\", "/")
+      local win_script = [=[
+file="$1" client="$2" idx="$3"
+trap 'rm -f -- "$file"' EXIT
+if [ -n "$client" ] && [ -n "$idx" ]; then
+  (sleep 0.1; rex.exe -C "$client" do client.tab.goto index="$idx" >/dev/null 2>&1) &
+fi
+nvim + "$file"
+]=]
+      command = {
+        "wsl.exe", "-e", "bash", "-lc", win_script,
+        "scrollback", wsl_path, client or "", tostring(target_idx),
+      }
+    else
+      local script = [=[
+client="$1" rex_bin="$2" session="$3" prev="$4" source="$5"
 file=$(mktemp "${TMPDIR:-/tmp}/rex-scrollback.XXXXXXXX") || exit 1
 trap 'rm -f -- "$file"' EXIT
-if ! rex capture -s "$session" -b "$source" --trim --unwrap > "$file"; then
+if ! "$rex_bin" capture -s "$session" -b "$source" --trim --unwrap > "$file"; then
   echo 'Scrollback capture failed. Press Enter to close.' >&2
   read -r _
   exit 1
 fi
-if [ -n "$client" ] && [ -n "$REX_BLOCK" ]; then
-  window=$(rex block inspect -s "$session" "$REX_BLOCK" --json | jq -r '.block.window_id // empty')
-  if [ -n "$window" ]; then
-    select_tab "$window" &
-  fi
+if [ -n "$client" ] && [ -n "${REX_BLOCK:-}" ]; then
+  window=$("$rex_bin" block inspect -s "$session" "$REX_BLOCK" --json | jq -r '.block.window_id // empty')
+  [ -n "$window" ] && "$rex_bin" -C "$client" do session.select session_id="$session" window_id="$window" >/dev/null 2>&1 &
 fi
 nvim + "$file"
-[ -n "$client" ] && select_tab "$prev"
-exit 0
+[ -n "$client" ] && [ -n "$prev" ] && "$rex_bin" -C "$client" do session.select session_id="$session" window_id="$prev" >/dev/null 2>&1 || true
 ]=]
-    local client = app_client(ctx, owner)
+      command = shell_command(
+        script, "scrollback", client or "", REX_BIN,
+        view.session_id, previous and previous.window_id or "", block_id
+      )
+    end
+
     local win, new_err = rex.session.new_window{
       window_label = "Scrollback",
+      focus = true,
       layout = rex.layout.block{
         flavor = term .. ".shell",
         options = {
-          command = {
-            "sh", "-c", script, "scrollback", client or "",
-            view.session_id, previous.window_id, ctx.block_id,
-          },
+          command = command,
           exit = { on_completion = true },
         },
       },
     }
     if new_err then error(new_err, 0) end
+    if win and win.window_id then
+      rex.session.focus_window{ window_id = win.window_id }
+    end
   end,
 }
 
@@ -783,10 +1030,44 @@ local function checked(result, err)
   return result
 end
 
--- Labels shown in the pane header.
+-- Labels and distinct near-black backgrounds shown on floating shells.
 local FLOAT_LABELS = { session = "Float (session)", tab = "Float (tab)" }
+local FLOAT_BACKGROUNDS = { session = "#0F161D", tab = "#291B19" }
 
--- Which block is which float lives in a state file ("session" or a
+local function style_float(scope, block_id)
+  rex.block.call("com.superlogical.terminal", "set_theme", {
+    block_id = block_id,
+    theme = { background = FLOAT_BACKGROUNDS[scope], scheme = "dark" },
+  })
+end
+
+-- A terminal reports its current directory through OSC 7 as either a path or
+-- a file URL. Shell creation accepts a path, so normalize the latter.
+local function shell_cwd(block_id)
+  if not block_id then return nil end
+  local reported = rex.block.call("com.superlogical.terminal", "pwd", {
+    block_id = block_id,
+  }) or {}
+  local cwd = reported.pwd
+  if not cwd or cwd == "" then return nil end
+  if cwd:match("^file://") then
+    cwd = cwd:gsub("^file://[^/]*", "")
+    cwd = cwd:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
+  end
+  return cwd
+end
+
+local function block_layer(view, block_id)
+  for _, window in ipairs(view.windows or {}) do
+    for _, layer in ipairs(window.layers or {}) do
+      for _, block in ipairs(layer.blocks or {}) do
+        if block.block_id == block_id then return window, layer end
+      end
+    end
+  end
+end
+
+-- Which block is which float lives in a state file (a session_id or
 -- window_id -> block_id) rather than in the label, so labels stay readable.
 -- A hidden tab float is detached and has no window, so the label alone
 -- couldn't tell tabs apart.
@@ -811,11 +1092,11 @@ local function save_float_state(state)
   f:close()
 end
 
-local function floating_shell(scope)
+local function floating_shell(scope, ctx)
   local view = checked(rex.session.view{})
-  local win = active_window(view)
+  local win = ctx_window(ctx, view)
   if not win then return end
-  local key = scope == "tab" and win.window_id or "session"
+  local key = scope == "tab" and win.window_id or view.session_id
   local label = FLOAT_LABELS[scope]
   -- Labels used before the state file existed; found once, then relabelled.
   local old_label = scope == "tab" and "rex.float.tab:" .. win.window_id
@@ -846,10 +1127,19 @@ local function floating_shell(scope)
   end
 
   if target then
+    style_float(scope, target.block_id)
+    local _, target_layer = block_layer(view, target.block_id)
+    if target_layer and target_layer.state == "minimized" then
+      checked(rex.session.set_layer_state{
+        layer_id = target_layer.layer_id, state = "normal", focus = true,
+      })
+      return
+    end
     if target.placement == "placed" then
-      -- A second press from inside the popup hides it; from another pane (or
-      -- tab) it brings the existing shell here instead of making a new one.
-      if target.block_id == win.focused_block_id then
+      -- Hiding detaches the block; showing it later reuses the same shell and
+      -- scrollback. (Minimizing the layer instead works on macOS, but the
+      -- Windows app keeps drawing minimized layers.)
+      if target.block_id == ctx.block_id or target.block_id == win.focused_block_id then
         checked(rex.session.detach_block{ block_id = target.block_id })
         return
       end
@@ -877,15 +1167,39 @@ local function floating_shell(scope)
     })
     checked(rex.session.focus_block{ block_id = target.block_id })
   else
+    local source_block = ctx.block_id or win.focused_block_id
+    local options = {}
+    local cwd = shell_cwd(source_block)
+    local bg = FLOAT_BACKGROUNDS[scope]
+    -- Emit OSC 11 before exec'ing the login shell so clients that don't render
+    -- server-side set_theme (e.g. rex-win32) still show the float background.
+    if target_is_windows() then
+      options.command = {
+        "wsl.exe", "--cd", cwd or "~", "-e", "/bin/sh", "-c",
+        'printf "\\033]11;%s\\007" "$1"; exec "${SHELL:-/bin/sh}" -l',
+        "float", bg,
+      }
+    else
+      if cwd then options.cwd = cwd end
+      options.command = {
+        "/bin/sh", "-c",
+        'printf "\\033]11;%s\\007" "$1"; exec "${SHELL:-/bin/sh}" -l',
+        "float", bg,
+      }
+    end
     local created = checked(rex.session.new_layer{
       window_id = win.window_id,
       bounds = FLOAT_BOUNDS,
-      layout = rex.layout.block{ flavor = shell },
+      layout = rex.layout.block{
+        flavor = shell,
+        options = options,
+      },
       focus = true,
     })
     checked(rex.session.set_block_label{
       block_id = created.block_ids[1], label = label,
     })
+    style_float(scope, created.block_ids[1])
     state[key] = created.block_ids[1]
     save_float_state(state)
   end
@@ -895,13 +1209,13 @@ rex.action{
   name = "floating_session_shell",
   title = "Toggle Session Floating Shell",
   category = "Panes",
-  run = function() floating_shell("session") end,
+  run = function(ctx) floating_shell("session", ctx) end,
 }
 rex.action{
   name = "floating_tab_shell",
   title = "Toggle Tab Floating Shell",
   category = "Panes",
-  run = function() floating_shell("tab") end,
+  run = function(ctx) floating_shell("tab", ctx) end,
 }
 rb("ctrl+f", "floating_session_shell")
 rb(p .. "f", "floating_tab_shell")
@@ -941,8 +1255,11 @@ srv_action("srv_close_tab", "Close Tab (Server)", function()
   checked(rex.session.close_window{ window_id = view.active_window_id })
 end)
 
-srv_action("srv_split", "Split Pane (Server)", function(_, args)
+srv_action("srv_split", "Split Pane (Server)", function(ctx, args)
   checked(rex.session.new_split{
+    -- The Windows client can show a tab other than the server's active one.
+    -- Split the block identified by rex-prefix.ahk, not that active tab.
+    anchor_id = ctx.block_id,
     direction = args.direction == "down" and "vertical" or "horizontal",
     side = "after",
     layout = srv_shell(),
@@ -985,7 +1302,7 @@ srv_action("srv_scrollback_nvim", "Open Pane Scrollback in Neovim (Server)", fun
     command = { "wsl.exe", "-e", "bash", "-lc", 'nvim + "$1"; rm -f -- "$1"', "scrollback", wsl_path }
   else
     path = (os.getenv("TMPDIR") or "/tmp"):gsub("/$", "") .. "/" .. name
-    command = { "sh", "-c", 'nvim + "$1"; rm -f -- "$1"', "scrollback", path }
+    command = shell_command('nvim + "$1"; rm -f -- "$1"', "scrollback", path)
   end
   local f = assert(io.open(path, "wb"))
   f:write(out.content or "")
@@ -1001,3 +1318,58 @@ srv_action("srv_scrollback_nvim", "Open Pane Scrollback in Neovim (Server)", fun
     },
   })
 end)
+
+-- Move the focused pane to another tab (tmux join-pane / break-pane).
+-- args.to: a tab number, "next" or "prev". Past the last tab - a number
+-- beyond the count, or "next" from the last tab - the pane gets a new tab
+-- of its own. Returns the destination tab's 1-based index and the tab count,
+-- so rex-prefix.ahk can switch the app to it (the server can't change which
+-- tab the Windows app shows).
+srv_action("srv_move_pane", "Move Pane to Tab (Server)", function(ctx, args)
+  local view = checked(rex.session.view{})
+  local windows = view.windows or {}
+  local block_id = ctx.block_id
+  if not block_id then
+    local w = active_window(view)
+    block_id = w and w.focused_block_id
+  end
+  if not block_id then return end
+  -- The tab holding the pane (normally the active one).
+  local cur
+  for i, w in ipairs(windows) do
+    for _, layer in ipairs(w.layers or {}) do
+      for _, b in ipairs(layer.blocks or {}) do
+        if b.block_id == block_id then cur = i end
+      end
+    end
+  end
+  if not cur then return end
+  local to = args.to
+  local target_i = to == "next" and cur + 1 or to == "prev" and cur - 1 or tonumber(to)
+  if not target_i or target_i < 1 or target_i == cur then return end
+
+  local target = windows[target_i]
+  if target then
+    checked(rex.session.move_block{ block_id = block_id, anchor_block_id = target.focused_block_id })
+  else
+    -- No such tab: there is no API to put an existing pane in a new window,
+    -- so open one with a placeholder shell, move the pane beside it, and
+    -- close the placeholder.
+    local created = checked(rex.session.new_window{ layout = srv_shell(), focus = false })
+    local placeholder = created.block_ids[1]
+    checked(rex.session.move_block{ block_id = block_id, anchor_block_id = placeholder })
+    checked(rex.call("block.close", { session_id = view.session_id, block_id = placeholder }))
+  end
+
+  -- Indices shift if the source tab closed (it held only this pane).
+  local after = checked(rex.session.view{})
+  for i, w in ipairs(after.windows or {}) do
+    for _, layer in ipairs(w.layers or {}) do
+      for _, b in ipairs(layer.blocks or {}) do
+        if b.block_id == block_id then
+          return { index = i, count = #after.windows }
+        end
+      end
+    end
+  end
+end, { to = "any" })
