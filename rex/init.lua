@@ -8,7 +8,7 @@
 local shell = "com.superlogical.terminal.shell"
 
 -- Ctrl+Q/E: false wraps within this session; true uses Rex's tab navigation
--- across sessions in sidebar mode. Cmd+Shift+N (Ctrl+Shift+N on Windows)
+-- across sessions in sidebar mode. Cmd+Shift+N (Alt+Shift+N on Windows)
 -- toggles and saves it.
 local TAB_NAV_ACROSS_SESSIONS = true
 
@@ -459,15 +459,15 @@ rb(chord("cmd+alt+l", "alt+shift+l"), "swap_pane_right")
 
 -- == Splits, close, zoom, tabs (native single-chord bindings) =================
 
-rb(chord("cmd+d",       "ctrl+shift+d"), "pane.split", { direction = "right" })
-rb(chord("cmd+shift+d", "ctrl+shift+e"), "pane.split", { direction = "down" })
+rb(chord("cmd+d",       "alt+d"),       "pane.split", { direction = "right" })
+rb(chord("cmd+shift+d", "alt+shift+d"), "pane.split", { direction = "down" })
 
-rb(chord("cmd+e",       "ctrl+shift+z"), "pane.zoom")
-rb(chord("cmd+t",       "ctrl+shift+t"), "client.tab.new")
+rb(chord("cmd+e",       "alt+e"),       "pane.zoom")
+rb(chord("cmd+t",       "alt+t"),       "client.tab.new")
 -- Switch between top tabs and the sidebar layout.
-rb(chord("cmd+shift+t", "alt+shift+t"),  "client.tab_style.toggle")
-rb(chord("cmd+shift+]", "ctrl+shift+]"), "client.tab.next")
-rb(chord("cmd+shift+[", "ctrl+shift+["), "client.tab.previous")
+rb(chord("cmd+shift+t", "alt+shift+t"), "client.tab_style.toggle")
+rb(chord("cmd+shift+]", "alt+shift+]"), "client.tab.next")
+rb(chord("cmd+shift+[", "alt+shift+["), "client.tab.previous")
 
 -- Ctrl+Q / Ctrl+E: previous / next tab, no prefix. These take the keys from
 -- the shell (ctrl+e is end-of-line in most shells); use End or the arrow keys
@@ -506,7 +506,7 @@ rex.action{
     reload_config_async()
   end,
 }
-rb(chord("cmd+shift+n", "ctrl+shift+n"), "toggle_tab_navigation_scope")
+rb(chord("cmd+shift+n", "alt+shift+n"), "toggle_tab_navigation_scope")
 
 -- Session-local actions are used unless TAB_NAV_ACROSS_SESSIONS is enabled.
 for _, nav in ipairs({
@@ -548,10 +548,10 @@ for i = 1, 9 do
 end
 
 -- Nudge / rename tabs and sessions.
-rb(chord("cmd+shift+,", "ctrl+shift+,"), "client.tab.move.backward")
-rb(chord("cmd+shift+.", "ctrl+shift+."), "client.tab.move.forward")
-rb(chord("cmd+r",       "ctrl+shift+r"), "client.tab.rename")
-rb(chord("cmd+shift+r", "alt+shift+r"),  "session.rename")
+rb(chord("cmd+shift+,", "alt+shift+,"), "client.tab.move.backward")
+rb(chord("cmd+shift+.", "alt+shift+."), "client.tab.move.forward")
+rb(chord("cmd+r",       "alt+r"),       "client.tab.rename")
+rb(chord("cmd+shift+r", "alt+shift+r"), "session.rename")
 
 -- Fuzzy session picker in a floating terminal. fzf runs in the terminal so
 -- it gets a real TTY. On Windows the AutoHotkey prefix invokes this action
@@ -815,7 +815,7 @@ fi
     end
   end,
 }
-rb(chord("cmd+shift+s", "ctrl+shift+s"), "fzf_session_picker")
+rb(chord("cmd+shift+s", "alt+shift+s"), "fzf_session_picker")
 
 -- == Reorder sessions ========================================================
 -- These actions also appear in the command palette by title.
@@ -858,16 +858,16 @@ rex.action{
   category = "Sessions",
   run = function(ctx) move_session_order("down", ctx) end,
 }
-rb(chord("cmd+alt+u", "alt+shift+u"), "session_order_up")
-rb(chord("cmd+alt+d", "alt+shift+d"), "session_order_down")
+rb(chord("cmd+alt+u", "alt+shift+up"),   "session_order_up")
+rb(chord("cmd+alt+d", "alt+shift+down"), "session_order_down")
 
 -- == Close pane / tab, scrollback in nvim =====================================
 
-rb(chord("cmd+shift+x", "ctrl+shift+x"), "pane.close")
-rb(chord("cmd+shift+w", "ctrl+shift+q"), "client.tab.close")
+rb(chord("cmd+shift+x", "alt+shift+x"), "pane.close")
+rb(chord("cmd+shift+w", "alt+shift+w"), "client.tab.close")
 
 -- The app's own Close command cascades: focused pane -> selected tab -> window.
-rb(chord("cmd+w",       "ctrl+shift+w"), "client.close")
+rb(chord("cmd+w",       "alt+w"),       "client.close")
 
 -- The app that should switch tabs: the client that ran the action when it is
 -- an app (a key press or the palette), else the one app attached to the
@@ -976,7 +976,7 @@ nvim + "$file"
   end,
 }
 
-rb(chord("cmd+alt+x", "alt+shift+x"), "scrollback_nvim")
+rb(chord("cmd+alt+x", "alt+x"), "scrollback_nvim")
 
 -- == Three columns (tmux: prefix 3) ==========================================
 
@@ -1008,7 +1008,7 @@ rex.action{
   end,
 }
 
-rb(chord("cmd+alt+3", "ctrl+shift+3"), "three_columns")
+rb(chord("cmd+alt+3", "alt+3"), "three_columns")
 
 -- == Floating shells =========================================================
 -- Like the tmux popups: Ctrl+f belongs to the session, prefix+f to the tab.
@@ -1211,7 +1211,7 @@ rex.action{
   run = function(ctx) floating_shell("tab", ctx) end,
 }
 rb("ctrl+f", "floating_session_shell")
-rb(chord("cmd+shift+f", "ctrl+shift+f"), "floating_tab_shell")
+rb(chord("cmd+shift+f", "alt+shift+f"), "floating_tab_shell")
 
 -- == Server-side equivalents (Windows app) ===================================
 -- The Windows tester app doesn't run this file's key bindings, and ignores
