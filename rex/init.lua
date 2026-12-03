@@ -1,6 +1,6 @@
 -- ~/.config/rex/init.lua
 --
--- tmux-flavoured Rex config: pane focus / swap / resize, prefix sequences,
+-- tmux-flavoured Rex config: pane focus / swap / resize, single-chord bindings,
 -- floating layers, and a tmux passthrough toggle.
 --
 -- Reload after editing:  rex config reload
@@ -8,15 +8,18 @@
 local shell = "com.superlogical.terminal.shell"
 
 -- Ctrl+Q/E: false wraps within this session; true uses Rex's tab navigation
--- across sessions in sidebar mode. Ctrl+Space, Shift+N toggles and saves it.
+-- across sessions in sidebar mode. Cmd+Shift+N (Ctrl+Shift+N on Windows)
+-- toggles and saves it.
 local TAB_NAV_ACROSS_SESSIONS = true
-
--- Rex's prefix, as a key sequence.
-local p = "ctrl+space>"
 
 -- Rex now loads init.lua on Windows too, so keep the complete keymap here
 -- rather than delegating Windows bindings and prefix sequences to AutoHotkey.
 local IS_WINDOWS = package.config:sub(1, 1) == "\\"
+
+-- Platform-specific single-chord helper (avoids GlazeWM conflicts on both OSes).
+local function chord(mac_key, win_key)
+  return IS_WINDOWS and win_key or mac_key
+end
 
 -- == tmux passthrough ========================================================
 -- Rex and tmux want the same keys (Ctrl+Space above all, plus C-hjkl,
@@ -222,7 +225,6 @@ rex.action{
     })
   end,
 }
-rb(p .. "shift+y", "apply_usgc_polyminimal_theme")
 rb("ctrl+alt+y", "apply_usgc_polyminimal_theme")
 
 -- Rectangles are stored on layout leaves, not in layer.blocks. Rex currently
@@ -399,12 +401,13 @@ define_focus("right", "ctrl+l")
 -- instead (see below).
 rb("ctrl+;", "pane.send_key", { key = "ctrl+l" })
 
--- == Pane resize (tmux: M-C-h/j/k/l resize-pane 5, C-S-h/j/k/l resize-pane 3) ==
+-- == Pane resize (5px / 3px) ================================================
+-- Windows GlazeWM binds alt+ctrl+h/j/k/l, so use ctrl+shift+arrows there.
 
-rb("ctrl+alt+h", "pane.resize", { direction = "left",  amount = 5 })
-rb("ctrl+alt+j", "pane.resize", { direction = "down",  amount = 5 })
-rb("ctrl+alt+k", "pane.resize", { direction = "up",    amount = 5 })
-rb("ctrl+alt+l", "pane.resize", { direction = "right", amount = 5 })
+rb(chord("ctrl+alt+h", "ctrl+shift+left"),  "pane.resize", { direction = "left",  amount = 5 })
+rb(chord("ctrl+alt+j", "ctrl+shift+down"),  "pane.resize", { direction = "down",  amount = 5 })
+rb(chord("ctrl+alt+k", "ctrl+shift+up"),    "pane.resize", { direction = "up",    amount = 5 })
+rb(chord("ctrl+alt+l", "ctrl+shift+right"), "pane.resize", { direction = "right", amount = 5 })
 
 rb("ctrl+shift+h", "pane.resize", { direction = "left",  amount = 3 })
 rb("ctrl+shift+j", "pane.resize", { direction = "down",  amount = 3 })
@@ -449,27 +452,22 @@ define_swap("swap_pane_right", "right")
 define_swap("swap_pane_up",    "up")
 define_swap("swap_pane_down",  "down")
 
-rb(p .. "h", "swap_pane_left")
-rb(p .. "j", "swap_pane_down")
-rb(p .. "k", "swap_pane_up")
-rb(p .. "l", "swap_pane_right")
+rb(chord("cmd+alt+h", "alt+shift+h"), "swap_pane_left")
+rb(chord("cmd+alt+j", "alt+shift+j"), "swap_pane_down")
+rb(chord("cmd+alt+k", "alt+shift+k"), "swap_pane_up")
+rb(chord("cmd+alt+l", "alt+shift+l"), "swap_pane_right")
 
--- == Splits, close, zoom, tabs (tmux prefix bindings) ========================
--- tmux % = split right, " = split down; the config also binds s/v like tmux's
--- extra split keys. Shifted punctuation is written without shift applied.
+-- == Splits, close, zoom, tabs (native single-chord bindings) =================
 
-rb(p .. "v",       "pane.split", { direction = "right" })
-rb(p .. "shift+5", "pane.split", { direction = "right" })   -- %
-rb(p .. "s",       "pane.split", { direction = "down" })
-rb(p .. "shift+'", "pane.split", { direction = "down" })    -- "
+rb(chord("cmd+d",       "ctrl+shift+d"), "pane.split", { direction = "right" })
+rb(chord("cmd+shift+d", "ctrl+shift+e"), "pane.split", { direction = "down" })
 
-rb(p .. "z", "pane.zoom")
-rb(p .. "c", "client.tab.new")
-rb(p .. "t", "client.tab.new")
--- Ctrl+Space, Shift+T: switch between top tabs and the sidebar layout.
-rb(p .. "shift+t", "client.tab_style.toggle")
-rb(p .. "n", "client.tab.next")
-rb(p .. "p", "client.tab.previous")
+rb(chord("cmd+e",       "ctrl+shift+z"), "pane.zoom")
+rb(chord("cmd+t",       "ctrl+shift+t"), "client.tab.new")
+-- Switch between top tabs and the sidebar layout.
+rb(chord("cmd+shift+t", "alt+shift+t"),  "client.tab_style.toggle")
+rb(chord("cmd+shift+]", "ctrl+shift+]"), "client.tab.next")
+rb(chord("cmd+shift+[", "ctrl+shift+["), "client.tab.previous")
 
 -- Ctrl+Q / Ctrl+E: previous / next tab, no prefix. These take the keys from
 -- the shell (ctrl+e is end-of-line in most shells); use End or the arrow keys
@@ -508,7 +506,7 @@ rex.action{
     reload_config_async()
   end,
 }
-rb(p .. "shift+n", "toggle_tab_navigation_scope")
+rb(chord("cmd+shift+n", "ctrl+shift+n"), "toggle_tab_navigation_scope")
 
 -- Session-local actions are used unless TAB_NAV_ACROSS_SESSIONS is enabled.
 for _, nav in ipairs({
@@ -549,13 +547,11 @@ for i = 1, 9 do
   rb("ctrl+" .. i, "client.tab.goto", { index = i })
 end
 
--- tmux: prefix + < / >  (swap-window -t -1 / +1) - nudge the current tab.
--- Keys are written without shift applied, so `<` is shift+, and `>` is shift+.
--- (same style as prefix+shift+5 / shift+' above).
-rb(p .. "shift+,", "client.tab.move.backward")
-rb(p .. "shift+.", "client.tab.move.forward")
-rb(p .. "r",       "client.tab.rename")
-rb(p .. "shift+r", "session.rename")
+-- Nudge / rename tabs and sessions.
+rb(chord("cmd+shift+,", "ctrl+shift+,"), "client.tab.move.backward")
+rb(chord("cmd+shift+.", "ctrl+shift+."), "client.tab.move.forward")
+rb(chord("cmd+r",       "ctrl+shift+r"), "client.tab.rename")
+rb(chord("cmd+shift+r", "alt+shift+r"),  "session.rename")
 
 -- Fuzzy session picker in a floating terminal. fzf runs in the terminal so
 -- it gets a real TTY. On Windows the AutoHotkey prefix invokes this action
@@ -819,7 +815,7 @@ fi
     end
   end,
 }
-rb(p .. "shift+s", "fzf_session_picker")
+rb(chord("cmd+shift+s", "ctrl+shift+s"), "fzf_session_picker")
 
 -- == Reorder sessions ========================================================
 -- These actions also appear in the command palette by title.
@@ -862,19 +858,16 @@ rex.action{
   category = "Sessions",
   run = function(ctx) move_session_order("down", ctx) end,
 }
-rb(p .. "u", "session_order_up")
-rb(p .. "d", "session_order_down")
+rb(chord("cmd+alt+u", "alt+shift+u"), "session_order_up")
+rb(chord("cmd+alt+d", "alt+shift+d"), "session_order_down")
 
 -- == Close pane / tab, scrollback in nvim =====================================
--- tmux: prefix x = kill-pane, prefix & = kill-window. Like your tmux.conf,
--- prefix x is taken by the scrollback viewer, so pane close moves to prefix X.
 
-rb(p .. "shift+x", "pane.close")       -- tmux prefix x  (kill-pane)
-rb(p .. "shift+7", "client.tab.close")  -- tmux prefix &  (kill-window)
+rb(chord("cmd+shift+x", "ctrl+shift+x"), "pane.close")
+rb(chord("cmd+shift+w", "ctrl+shift+q"), "client.tab.close")
 
--- tmux prefix w (kill-pane in your config). The app's own Close command
--- cascades: focused pane -> selected tab -> window.
-rb(p .. "w", "client.close")
+-- The app's own Close command cascades: focused pane -> selected tab -> window.
+rb(chord("cmd+w",       "ctrl+shift+w"), "client.close")
 
 -- The app that should switch tabs: the client that ran the action when it is
 -- an app (a key press or the palette), else the one app attached to the
@@ -983,7 +976,7 @@ nvim + "$file"
   end,
 }
 
-rb(p .. "x", "scrollback_nvim")      -- tmux prefix x (overridden in your conf)
+rb(chord("cmd+alt+x", "alt+shift+x"), "scrollback_nvim")
 
 -- == Three columns (tmux: prefix 3) ==========================================
 
@@ -1015,7 +1008,7 @@ rex.action{
   end,
 }
 
-rb(p .. "3", "three_columns")
+rb(chord("cmd+alt+3", "ctrl+shift+3"), "three_columns")
 
 -- == Floating shells =========================================================
 -- Like the tmux popups: Ctrl+f belongs to the session, prefix+f to the tab.
@@ -1218,7 +1211,7 @@ rex.action{
   run = function(ctx) floating_shell("tab", ctx) end,
 }
 rb("ctrl+f", "floating_session_shell")
-rb(p .. "f", "floating_tab_shell")
+rb(chord("cmd+shift+f", "ctrl+shift+f"), "floating_tab_shell")
 
 -- == Server-side equivalents (Windows app) ===================================
 -- The Windows tester app doesn't run this file's key bindings, and ignores
