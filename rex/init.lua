@@ -227,6 +227,35 @@ rex.action{
 }
 rb("ctrl+alt+y", "apply_usgc_polyminimal_theme")
 
+rex.action{
+  name = "apply_cafe_mate_theme",
+  title = "Apply Cafe-Mate Theme",
+  category = "Appearance",
+  run = function(ctx)
+    local block_id = ctx.block_id
+    if not block_id then
+      local window = active_window(rex.session.view{})
+      block_id = window and window.focused_block_id
+    end
+    if not block_id then return end
+    rex.block.call("com.superlogical.terminal", "set_theme", {
+      block_id = block_id,
+      theme = {
+        background = "#14100D",
+        foreground = "#EAE0D5",
+        cursor = "#CFA078",
+        scheme = "dark",
+        palette = {
+          "0=#1F1915", "1=#B57260", "2=#A8947E", "3=#D9A870",
+          "4=#CFA078", "5=#B8967A", "6=#B39B86", "7=#EAE0D5",
+          "8=#786557", "9=#C98876", "10=#BFB09C", "11=#E6BD8E",
+          "12=#DFB692", "13=#CCA98B", "14=#CBB6A3", "15=#F7F1EA",
+        },
+      },
+    })
+  end,
+}
+
 -- Rectangles are stored on layout leaves, not in layer.blocks. Rex currently
 -- reports them as {x, y, w, h} arrays (older views used named fields).
 local function layout_blocks(node, blocks)
