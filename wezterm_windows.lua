@@ -29,50 +29,51 @@ end
 
 -- ─── Colors ───────────────────────────────────────────────────────────────────
 
-local custom_colors = {
-	background = "#22212C",
-	foreground = "#DDDDDD",
+-- Cafe-Mate - deep espresso browns, warm caramel & crema, with a subtle yerba mate accent
+local cafe_mate_colors = {
+	background = "#14100D",
+	foreground = "#EAE0D5",
 
-	cursor_bg = "#CDC1FF",
-	cursor_fg = "#1C1917",
-	cursor_border = "#CDC1FF",
+	cursor_bg = "#CFA078",
+	cursor_fg = "#14100D",
+	cursor_border = "#CFA078",
 
-	compose_cursor = "#00FFAA",
+	compose_cursor = "#D9A870",
 
-	selection_bg = "#EC8FB0",
-	selection_fg = "#1C1917",
+	selection_bg = "#4A3728",
+	selection_fg = "#F7F1EA",
 
 	ansi = {
-		"#000000", -- black
-		"#EC8FB0", -- red
-		"#00FFAA", -- green
-		"#D6C5A5", -- yellow
-		"#33AACC", -- blue
-		"#CDC1FF", -- magenta
-		"#656EA4", -- cyan
-		"#DDDDDD", -- white
+		"#1F1915", -- black
+		"#B57260", -- red
+		"#A8947E", -- green
+		"#D9A870", -- yellow
+		"#CFA078", -- blue
+		"#B8967A", -- magenta
+		"#B39B86", -- cyan
+		"#EAE0D5", -- white
 	},
 
 	brights = {
-		"#403833", -- bright black
-		"#E8838F", -- bright red
-		"#00FFAA", -- bright green
-		"#D6C5A5", -- bright yellow
-		"#5CBCD6", -- bright blue
-		"#AD99FF", -- bright magenta
-		"#7E86B4", -- bright cyan
-		"#A8A8A8", -- bright white
+		"#786557", -- bright black
+		"#C98876", -- bright red
+		"#BFB09C", -- bright green
+		"#E6BD8E", -- bright yellow
+		"#DFB692", -- bright blue
+		"#CCA98B", -- bright magenta
+		"#CBB6A3", -- bright cyan
+		"#F7F1EA", -- bright white
 	},
 
-	scrollbar_thumb = "#898989",
-	split = "#898989",
+	scrollbar_thumb = "#786557",
+	split = "#786557",
 
 	tab_bar = {
-		background = "#22212C",
+		background = "#14100D",
 
 		active_tab = {
-			bg_color = "#CDC1FF",
-			fg_color = "#1C1917",
+			bg_color = "#CFA078",
+			fg_color = "#14100D",
 			intensity = "Normal",
 			italic = false,
 			strikethrough = false,
@@ -80,8 +81,8 @@ local custom_colors = {
 		},
 
 		inactive_tab = {
-			bg_color = "#22212C",
-			fg_color = "#DDDDDD",
+			bg_color = "#14100D",
+			fg_color = "#EAE0D5",
 			intensity = "Normal",
 			italic = false,
 			strikethrough = false,
@@ -89,8 +90,8 @@ local custom_colors = {
 		},
 
 		inactive_tab_hover = {
-			bg_color = "#898989",
-			fg_color = "#DDDDDD",
+			bg_color = "#4A3728",
+			fg_color = "#F7F1EA",
 			intensity = "Normal",
 			italic = true,
 			strikethrough = false,
@@ -98,8 +99,8 @@ local custom_colors = {
 		},
 
 		new_tab = {
-			bg_color = "#22212C",
-			fg_color = "#DDDDDD",
+			bg_color = "#14100D",
+			fg_color = "#EAE0D5",
 			intensity = "Normal",
 			italic = false,
 			strikethrough = false,
@@ -107,8 +108,8 @@ local custom_colors = {
 		},
 
 		new_tab_hover = {
-			bg_color = "#EC8FB0",
-			fg_color = "#DDDDDD",
+			bg_color = "#B57260",
+			fg_color = "#F7F1EA",
 			intensity = "Normal",
 			italic = true,
 			strikethrough = false,
@@ -208,13 +209,13 @@ local custom_colors_light = {
 -- ─── Config ───────────────────────────────────────────────────────────────────
 
 local theme = load_theme_state()
-local theme_name = theme == "light" and "Custom Theme Light" or "Custom Theme"
+local theme_name = theme == "light" and "Custom Theme Light" or "Cafe-Mate"
 
 local config = wezterm.config_builder and wezterm.config_builder() or {}
 local act = wezterm.action
 
 config.color_schemes = {
-	["Custom Theme"] = custom_colors,
+	["Cafe-Mate"] = cafe_mate_colors,
 	["Custom Theme Light"] = custom_colors_light,
 }
 config.color_scheme = theme_name
@@ -390,10 +391,10 @@ config.keys = {
 			local overrides = window:get_config_overrides() or {}
 			local current = overrides.color_scheme or theme_name
 			local new_theme, new_name
-			if current == "Custom Theme" then
+			if current == "Cafe-Mate" then
 				new_theme, new_name = "light", "Custom Theme Light"
 			else
-				new_theme, new_name = "dark", "Custom Theme"
+				new_theme, new_name = "dark", "Cafe-Mate"
 			end
 			overrides.color_scheme = new_name
 			window:set_config_overrides(overrides)
@@ -471,8 +472,8 @@ wezterm.on("update-right-status", function(window, _)
 	if window:leader_is_active() then
 		window:set_right_status(wezterm.format({
 			{ Attribute = { Intensity = "Bold" } },
-			{ Background = { Color = "#CDC1FF" } },
-			{ Foreground = { Color = "#1C1917" } },
+			{ Background = { Color = "#CFA078" } },
+			{ Foreground = { Color = "#14100D" } },
 			{ Text = "  LEADER  " },
 		}))
 	else
